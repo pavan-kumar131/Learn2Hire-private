@@ -1,0 +1,409 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: VPC with Public/Private Subnets, NAT, EC2, S3, and ECR
+
+Resources:
+  MyVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 192.168.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-MyVPC"
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+     Tags:
+      - Key: Name
+        Value: !Sub "${AWS::StackName}-igw"
+
+  VPCGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref MyVPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref MyVPC
+      CidrBlock: 192.168.1.0/24
+      MapPublicIpOnLaunch: true
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-Public"
+
+  PrivateSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref MyVPC
+      CidrBlock: 192.168.2.0/24
+      MapPublicIpOnLaunch: false
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-Private"
+
+  DatabaseSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref MyVPC
+      CidrBlock: 192.168.3.0/24
+      MapPublicIpOnLaunch: false
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-Database"
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref MyVPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-Public-RouteTable"
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  NatEIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-NatEIP"
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatEIP.AllocationId
+      SubnetId: !Ref PublicSubnet
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-NatGW"
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref MyVPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-Private-RouteTable"
+
+  PrivateRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+
+  PrivateSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet
+      RouteTableId: !Ref PrivateRouteTable
+
+  DatabaseRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref MyVPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-Database-RouteTable"
+
+  DatabaseRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref DatabaseRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+     
+
+  DatabaseSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref DatabaseSubnet
+      RouteTableId: !Ref DatabaseRouteTable 
+
+
+  
+  PublicEC2SecurityGroup:
+   Type: AWS::EC2::SecurityGroup
+   Properties:
+     GroupDescription: Allow SSH, HTTP, and HTTPS from anywhere
+     VpcId: !Ref MyVPC
+     SecurityGroupIngress:
+       - IpProtocol: tcp
+         FromPort: 22
+         ToPort: 22
+         CidrIp: 0.0.0.0/0  
+       - IpProtocol: tcp
+         FromPort: 80
+         ToPort: 80
+         CidrIp: 0.0.0.0/0   
+       - IpProtocol: tcp
+         FromPort: 443
+         ToPort: 443
+         CidrIp: 0.0.0.0/0  
+     Tags:
+       - Key: Name
+         Value: !Sub "${AWS::StackName}-PublicEC2-SG"
+
+
+
+  PrivateEC2SecurityGroup:
+   Type: AWS::EC2::SecurityGroup
+   Properties:
+     GroupDescription: Allow SSH only from Public Subnet
+     VpcId: !Ref MyVPC
+     SecurityGroupIngress:
+       - IpProtocol: tcp
+         FromPort: 22
+         ToPort: 22   
+         CidrIp: 192.168.1.0/24
+       - IpProtocol: tcp
+         FromPort: 3000
+         ToPort: 3000
+         CidrIp: 192.168.1.0/24
+       - IpProtocol: tcp
+         FromPort: 5000
+         ToPort: 5000
+         CidrIp: 192.168.1.0/24
+     Tags:
+       - Key: Name
+         Value: !Sub "${AWS::StackName}-PrivateEC2-SG"
+         
+     
+
+  DatabaseEC2SecurityGroup:
+   Type: AWS::EC2::SecurityGroup
+   Properties:
+     GroupDescription: Allow MySQL (3306) only from Private Subnet
+     VpcId: !Ref MyVPC
+     SecurityGroupIngress:
+       - IpProtocol: tcp
+         FromPort: 27017
+         ToPort: 27017
+         CidrIp: 192.168.2.0/24  
+       - IpProtocol: tcp
+         FromPort: 22
+         ToPort: 22
+         CidrIp: 192.168.2.0/24
+     Tags:
+       - Key: Name
+         Value: !Sub "${AWS::StackName}-DatabaseEC2-SG"
+
+
+  PublicEC2Instance:
+   Type: AWS::EC2::Instance
+   Properties:
+     IamInstanceProfile: !Ref JenkinsInstanceProfile
+     InstanceType: t2.micro
+     SubnetId: !Ref PublicSubnet
+     SecurityGroupIds:
+      - !Ref PublicEC2SecurityGroup
+     ImageId: !Ref LatestAmiId
+     KeyName: !Ref KeyPairName
+     BlockDeviceMappings:
+        - DeviceName: /dev/xvda        # Root volume
+          Ebs:
+            VolumeSize: 8            # 8 GB "ROM"
+            VolumeType: gp3            # General Purpose SSD (gp3 recommended)
+            DeleteOnTermination: true
+     UserData:
+       Fn::Base64: !Sub |
+        #!/bin/bash
+        yum update -y
+        wget -O /etc/yum.repos.d/jenkins.repo https://pkg.jenkins.io/redhat-stable/jenkins.repo
+        rpm --import https://pkg.jenkins.io/redhat-stable/jenkins.io-2023.key
+        yum upgrade -y
+        # Add required dependencies for the jenkins package
+        dnf install java-21-amazon-corretto -y
+        yum install -y jenkins
+        systemctl enable jenkins
+        systemctl start jenkins
+
+        # ---------- Install Nginx ----------
+        sudo yum update -y
+        sudo yum install -y nginx
+        sudo systemctl start nginx
+        sudo systemctl enable nginx
+
+        # ---------- Install Docker ----------
+        yum update -y
+        yum install -y docker
+        systemctl enable docker
+        systemctl start docker
+        usermod -aG docker ec2-user
+        chmod 777 /var/run/docker.sock
+        yum install git -y
+        echo "Docker installed successfully" > /home/ec2-user/docker-install.log
+
+
+
+     Tags:
+       - Key: Name
+         Value: !Sub "${AWS::StackName}-BastionHost"
+
+  PrivateEC2Instance:
+   Type: AWS::EC2::Instance
+   Properties:
+     IamInstanceProfile: !Ref BackendEC2InstanceProfile
+
+     InstanceType: t2.micro
+     SubnetId: !Ref PrivateSubnet
+     SecurityGroupIds:
+       - !Ref PrivateEC2SecurityGroup
+     ImageId: !Ref LatestAmiId
+     KeyName: !Ref KeyPairName
+     BlockDeviceMappings:
+        - DeviceName: /dev/xvda        # Root volume
+          Ebs:
+            VolumeSize: 8             # 8 GB "ROM"
+            VolumeType: gp3            # General Purpose SSD (gp3 recommended)
+            DeleteOnTermination: true
+     UserData:
+       Fn::Base64: !Sub |
+        #!/bin/bash
+          yum update -y
+          yum install -y docker
+          systemctl enable docker
+          systemctl start docker
+          usermod -aG docker ec2-user
+          chmod 777 /var/run/docker.sock
+          echo "Docker installed successfully" > /home/ec2-user/docker-install.log
+     Tags:
+       - Key: Name
+         Value: !Sub "${AWS::StackName}-PrivateEC2"
+
+  DatabaseEC2Instance:
+   Type: AWS::EC2::Instance
+   Properties:
+     InstanceType: t2.micro
+     SubnetId: !Ref DatabaseSubnet
+     SecurityGroupIds:
+       - !Ref DatabaseEC2SecurityGroup
+     ImageId: !Ref LatestAmiId
+     KeyName: !Ref KeyPairName
+     BlockDeviceMappings:
+        - DeviceName: /dev/xvda        # Root volume
+          Ebs:
+            VolumeSize: 8              # 8 GB "ROM"
+            VolumeType: gp3            # General Purpose SSD (gp3 recommended)
+            DeleteOnTermination: true
+     UserData:
+       Fn::Base64: !Sub |
+          #!/bin/bash
+          yum update -y
+          yum install -y docker
+          systemctl enable docker
+          systemctl start docker
+          usermod -aG docker ec2-user
+          chmod 777 /var/run/docker.sock
+          echo "Docker installed successfully" > /home/ec2-user/docker-install.log
+
+          docker run -d --name=mongodb --network=host --restart=unless-stopped -v=mongo_data:/data/db mongo:7
+
+
+
+     Tags:
+       - Key: Name
+         Value: !Sub "${AWS::StackName}-DatabaseEC2"
+
+  S3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "my-s3-bucket-${AWS::AccountId}-${AWS::Region}"
+
+
+
+  FrontendECRRepository:
+   Type: AWS::ECR::Repository
+   Properties:
+     RepositoryName: frontend-repo-practice-stack
+     ImageScanningConfiguration:
+       ScanOnPush: true
+     Tags:
+       - Key: Name
+         Value: frontend
+
+  BackendECRRepository:
+   Type: AWS::ECR::Repository
+   Properties:
+     RepositoryName: backend-repo-practice-stack
+     ImageScanningConfiguration:
+       ScanOnPush: true
+     Tags:
+       - Key: Name
+         Value: backend
+
+
+
+  JenkinsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: JenkinsRole
+
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+      
+        Statement:
+          - Effect: Allow
+            Principal: 
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - sts:AssumeRole    
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPowerUser
+  JenkinsInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref JenkinsRole
+
+  BackendEC2Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: BackendEC2Role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+
+  BackendEC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+       - !Ref BackendEC2Role                                           
+
+
+Parameters:
+  KeyPairName:  
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Name of an existing EC2 KeyPair to SSH
+
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
